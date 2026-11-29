@@ -1600,7 +1600,13 @@ function matchedBankAccount(key){
 function bankAccountFor(key,fallback){return matchedBankAccount(key)||existingAccount(fallback)||mainAccount()}
 function chooseEntryAccount(index){cur.acc=accts[index].n;cur.accountSelected=true;paint()}
 function shouldLearnBankAccount(){return cur.accountSelected||matchedBankAccount(cur.bankKey)===cur.acc}
-function ignoreSmsPaymentStatus(body){return /\b(?:pending|in progress|under process|awaiting (?:confirmation|completion|processing|settlement))\b|\b(?:will|shall|would|to)\s+be\s+(?:debited|deducted|charged|presented|collected|credited|refunded|reversed)\b|\b(?:emi|instal{1,2}ment|loan repayment|nach|e[- ]?mandate|auto[- ]?debit)\b(?=.*\b(?:due|reminder|upcoming|scheduled|please (?:pay|maintain|ensure)|keep sufficient balance)\b)|\b(?:reminder|upcoming|scheduled)\b(?=.*\b(?:emi|instal{1,2}ment|loan repayment|nach|e[- ]?mandate|auto[- ]?debit)\b)/i.test((body||'').replace(/\s+/g,' '))}
+function ignoreSmsPaymentStatus(body){
+ const text=(body||'').replace(/\s+/g,' ');
+ if(/\b(?:pending|in progress|under process|awaiting (?:confirmation|completion|processing|settlement))\b|\b(?:will|shall|would|to)\s+be\s+(?:debited|deducted|charged|presented|collected|credited|refunded|reversed)\b|\b(?:emi|instal{1,2}ment|loan repayment|nach|e[- ]?mandate|auto[- ]?debit)\b(?=.*\b(?:due|reminder|upcoming|scheduled|please (?:pay|maintain|ensure)|keep sufficient balance)\b)|\b(?:reminder|upcoming|scheduled)\b(?=.*\b(?:emi|instal{1,2}ment|loan repayment|nach|e[- ]?mandate|auto[- ]?debit)\b)/i.test(text))return true;
+ const reminder=/\bignore(?:\s+this(?:\s+(?:message|sms|reminder|notice))?)?\s+if\s+(?:(?:you(?:\s+have|'ve)\s+|payment\s+(?:is\s+|was\s+|has\s+been\s+))?already\s+(?:paid|recharged|renewed|made\s+(?:the|your)\s+payment))\b/i.test(text)
+  || (/\b(?:will\s+expire|expires\s+on|(?:has|have)\s+expired|about\s+to\s+expire)\b/i.test(text)&&/\b(?:recharge\s+(?:with|now|before|to\s+continue)|(?:to|please)\s+(?:recharge|renew)|renew\s+(?:now|before))\b/i.test(text));
+ return reminder&&!/\b(?:debited|credited|deducted|withdrawn|paid\s+(?:to|via|using)|(?:recharge|renewal|payment)\s+(?:(?:was|is|has\s+been)\s+)?(?:successful|completed|received|confirmed))\b/i.test(text);
+}
 function parseSms(from,body){const t=(body||'').replace(/\s+/g,' ').trim();
  if(ignoreSmsPaymentStatus(t))return null;
  if(!/(debited|deducted|credited|spent|paid|received|withdrawn|sent rs|sent inr|purchase|txn|transaction|transferred|refund|\bdeposited\s+(?:in(?:to)?|to)\b)/i.test(t))return null;

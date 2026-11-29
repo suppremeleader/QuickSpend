@@ -1,7 +1,7 @@
 name: QuickSpend Photo Viewer and Frog Polish
 on:
   push:
-    branches: [codex/upi-alerts-required-setup]
+    branches: [codex/ignore-recharge-reminders]
   workflow_dispatch:
     inputs:
       version_code:
@@ -98,6 +98,8 @@ jobs:
           java -cp /tmp/qs-motion CaptureSoundPolicyTest
           javac -d /tmp/qs-motion native/UpiPayment.java tests/UpiPaymentTest.java
           java -cp /tmp/qs-motion com.quickspend.app.UpiPaymentTest
+          javac -d /tmp/qs-motion native/SmsPaymentStatus.java tests/SmsPaymentStatusTest.java
+          java -cp /tmp/qs-motion com.quickspend.app.SmsPaymentStatusTest
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -132,6 +134,7 @@ jobs:
               implementation "androidx.webkit:webkit:1.11.0"
           }
           EOF
+          cp native/SmsPaymentStatus.java "$D/"
           cat > $D/SmsReceiver.java <<'EOF'
           package com.quickspend.app;
 
@@ -159,12 +162,7 @@ jobs:
             static final String CH = "qs_pay";
             static final Pattern KW = Pattern.compile("(?i)(debited|deducted|credited|spent|paid|received|withdrawn|sent rs|sent inr|purchase|txn|transaction|transferred|refund|\\bdeposited\\s+(?:in(?:to)?|to)\\b)");
             static final Pattern BAD = Pattern.compile("(?i)(otp|one.?time|verification code|below minimum|min(imum)? (bal|limit)|payment due|amount due|due on|will be debited|\\b(?:will be|to be|not)\\s+deposited\\b|request(ed)? (money|from)|collect request|fail|declin|unsuccess|not processed|offer|apply now|congratulations|pre-?approved)");
-            static final Pattern NON_POSTED = Pattern.compile("(?i)\\b(?:pending|in progress|under process|awaiting (?:confirmation|completion|processing|settlement))\\b|\\b(?:will|shall|would|to)\\s+be\\s+(?:debited|deducted|charged|presented|collected|credited|refunded|reversed)\\b|\\b(?:emi|instal{1,2}ment|loan repayment|nach|e[- ]?mandate|auto[- ]?debit)\\b(?=.*\\b(?:due|reminder|upcoming|scheduled|please (?:pay|maintain|ensure)|keep sufficient balance)\\b)|\\b(?:reminder|upcoming|scheduled)\\b(?=.*\\b(?:emi|instal{1,2}ment|loan repayment|nach|e[- ]?mandate|auto[- ]?debit)\\b)");
             static final Pattern AMT = Pattern.compile("(?i)(?:rs\\.?|inr|\\u20b9)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)");
-
-            static boolean ignorePaymentStatus(String body) {
-              return NON_POSTED.matcher(body.replaceAll("\\s+", " ")).find();
-            }
 
             @Override
             public void onReceive(Context c, Intent i) {
@@ -176,14 +174,14 @@ jobs:
               String body = b.toString();
               String from = ms[0].getOriginatingAddress();
               long ts = ms[0].getTimestampMillis();
-              if (!KW.matcher(body).find() || BAD.matcher(body).find() || ignorePaymentStatus(body) || !AMT.matcher(body).find()) return;
+              if (!KW.matcher(body).find() || BAD.matcher(body).find() || SmsPaymentStatus.ignore(body) || !AMT.matcher(body).find()) return;
               try {
                 if (SmsStore.enqueue(c, from, body, ts, false)) alert(c, body);
               } catch (RuntimeException e) { android.util.Log.e("QuickSpend", "Could not process incoming payment", e); }
             }
 
             static void push(Context c, String from, String body, long ts) {
-              if (!ignorePaymentStatus(body)) SmsStore.enqueue(c, from, body, ts, false);
+              if (!SmsPaymentStatus.ignore(body)) SmsStore.enqueue(c, from, body, ts, false);
             }
 
             static void alert(Context c, String body) {
@@ -803,7 +801,7 @@ jobs:
                       JSONArray queued = inbox(prefs(c)), visible = new JSONArray();
                       for (int i = 0; i < queued.length(); i++) {
                           JSONObject item = queued.optJSONObject(i);
-                          if (!SmsReceiver.ignorePaymentStatus(item.optString("body"))) visible.put(item);
+                          if (!SmsPaymentStatus.ignore(item.optString("body"))) visible.put(item);
                       }
                       return visible;
                   }

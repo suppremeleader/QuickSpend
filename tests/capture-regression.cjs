@@ -26,6 +26,17 @@ function setup(snapshot,{storageWorks=true}={}){
  h=setup({items:[real]});h.c.smsSeen.push('sms-1');await h.c.pull(true);assert.equal(h.c.pending.length,1,'Previously seen SMS missing from Review must recover');
  h.c.pending=[];await h.c.pull(true);assert.equal(h.c.pending.length,1,'Native inbox is authoritative even if local pending is lost');
  h=setup({items:[{...real,sourceKey:'native-parser',body:'invalid',amount:250,kind:'Income',merchant:'Asha'}]});await h.c.pull(true);assert.equal(h.c.pending[0].a,250);assert.equal(h.c.pending[0].kind,'Income');
+ const rechargeReminder={sourceKey:'airtel-reminder',from:'AD-AIRTEL-S',body:"Validity for your Airtel Wi-Fi ID 1234567890 will expire on 02-DEC-26. Recharge with Rs 3003 to enjoy uninterrupted services. To recharge, visit the Airtel app. Please ignore if already paid.",amount:3003,ts:101};
+ h=setup({items:[real,rechargeReminder]});
+ h.c.pending.push(rechargeReminder);
+ await h.c.pull(true);
+ assert.deepEqual(Array.from(h.c.pending, item=>item.sourceKey),['sms-1'],'Old Airtel reminders must leave Review');
+ assert.deepEqual(h.completed,['airtel-reminder'],'Ignore the reminder even when the old native parser supplied an amount');
+ assert.equal(h.nativePending.length,1);
+ assert.equal(h.c.tx.length,0);
+ assert.equal(h.c.ignoreSmsPaymentStatus("Your bill is Rs 850. Ignore this message if you've already paid."),true);
+ assert.equal(h.c.ignoreSmsPaymentStatus("Airtel Wi-Fi expires on 02 Dec. Please recharge with INR 499."),true);
+ for(const body of ["Recharge successful. Your Airtel Wi-Fi plan expires on 02-DEC-26. Recharge with Rs 3003 to renew next month.","INR 3003 debited from account XX1234 for Airtel recharge.","INR 25000.00 deposited in HDFC Bank A/c XX1234 for NEFT Cr. Cheque deposits are subject to clearing."])assert.equal(h.c.ignoreSmsPaymentStatus(body),false);
  // Exercise the actual Review Save function, including local-storage failure.
  const saveCode=html.slice(html.indexOf('function isUpiPayment('),html.indexOf('const MN='));
  function saving(works=true){
