@@ -58,9 +58,17 @@ const {app,settle}=require('./app-inbox.cjs');
  // The receiver must queue completed NEFT deposits before either alert path can run.
  const workflow=fs.readFileSync(require('node:path').join(__dirname,'../.github/workflows/build.yml'),'utf8');
  const receiver=workflow.split('public class SmsReceiver extends BroadcastReceiver {')[1].split('static void push')[0];
- const receiverPattern=name=>new RegExp(JSON.parse(receiver.match(new RegExp('Pattern '+name+' = Pattern.compile\\(("(?:[^"\\\\]|\\\\.)*")\\)'))[1]).replace(/^\(\?i\)/,''),'i');
- const keyword=receiverPattern('KW'),blocked=receiverPattern('BAD'),nonPosted=receiverPattern('NON_POSTED'),amount=receiverPattern('AMT');
- const accepts=body=>keyword.test(body)&&!blocked.test(body)&&!nonPosted.test(body.replace(/\s+/g,' '))&&amount.test(body);
+ const paymentStatus=fs.readFileSync(require('node:path').join(__dirname,'../native/SmsPaymentStatus.java'),'utf8');
+ const receiverPattern=(name,source=receiver)=>new RegExp(JSON.parse(source.match(new RegExp('Pattern '+name+' = Pattern.compile\\(("(?:[^"\\\\]|\\\\.)*")\\)'))[1]).replace(/^\(\?i\)/,''),'i');
+ const keyword=receiverPattern('KW'),blocked=receiverPattern('BAD'),nonPosted=receiverPattern('NON_POSTED',paymentStatus),amount=receiverPattern('AMT');
+ const conditional=receiverPattern('CONDITIONAL_PAYMENT',paymentStatus),expiry=receiverPattern('SERVICE_EXPIRY',paymentStatus);
+ const renewal=receiverPattern('RENEWAL_PROMPT',paymentStatus),receipt=receiverPattern('COMPLETED_PAYMENT',paymentStatus);
+ assert.match(receiver,/SmsPaymentStatus\.ignore\(body\)/,'Check payment status before queuing SMS alerts');
+ const accepts=body=>{
+  const text=body.replace(/\s+/g,' ');
+  const reminder=(conditional.test(text)||(expiry.test(text)&&renewal.test(text)))&&!receipt.test(text);
+  return keyword.test(body)&&!blocked.test(body)&&!nonPosted.test(text)&&!reminder&&amount.test(body);
+ };
  const deposit='Update! INR 12,345.67 deposited in HDFC Bank A/c XX0173 on 27-NOV-26 for NEFT Cr-TEST0000001-EXAMPLE COMPANY-EXAMPLE CUSTOMER-TESTREF.Avl bal INR 98,765.43. Cheque deposits in A/C are subject to clearing';
  assert.equal(accepts(deposit),true);
  assert.equal(accepts('INR 500.00 debited from HDFC Bank A/c XX0173'),true);
@@ -75,7 +83,8 @@ const {app,settle}=require('./app-inbox.cjs');
   'Reminder: Your loan EMI of INR 3,200 is payable on 02-DEC-26. Please maintain sufficient balance.',
   'Your EMI of INR 1,500 is scheduled for auto-debit on 02-DEC-26',
   'Your NACH transaction for INR 1,500 shall be\ndeducted on 02-DEC-26',
-  'Your eligible refund of INR 1,500 will be credited within 5 days'
+  'Your eligible refund of INR 1,500 will be credited within 5 days',
+  'Airtel Wi-Fi will expire on 02-DEC-26. Recharge with Rs 3003 to continue. Please ignore if already paid.'
  ];
  for(const body of nonPayments){
   assert.equal(accepts(body),false,body);
