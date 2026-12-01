@@ -162,7 +162,7 @@ jobs:
               String body = b.toString();
               String from = ms[0].getOriginatingAddress();
               long ts = ms[0].getTimestampMillis();
-              if (!KW.matcher(body).find() || BAD.matcher(body).find() || !AMT.matcher(body).find()) return;
+              if (!KW.matcher(body).find() || BAD.matcher(body).find() || PaymentParser.isReminder(body) || !AMT.matcher(body).find()) return;
               try { SmsStore.enqueue(c, from, body, ts, false); }
               catch (RuntimeException e) { android.util.Log.e("QuickSpend", "Could not store incoming payment", e); }
               try { alert(c, body); } catch (Exception e) { }
@@ -549,8 +549,13 @@ jobs:
                   this.type = type;
                   this.merchant = merchant;
               }
+              private static final Pattern REMINDER = Pattern.compile("(?is)(scheduled (?:for|debit|payment)|will be (?:debited|deducted|collected|charged)|(?:emi|instal+ment).{0,40}(?:upcoming|due|reminder)|ignore if already paid|will expire.{0,80}recharge)");
+              static boolean isReminder(String body) {
+                  return REMINDER.matcher(body == null ? "" : body).find();
+              }
               public static PaymentParser parse(String from, String body) {
                   String text = (body == null ? "" : body).replaceAll("\\s+", " ").trim();
+                  if (isReminder(text)) return new PaymentParser(0, "Expense", "Bank payment");
                   Matcher amountMatcher = AMOUNT.matcher(text);
                   double amount = 0;
                   while (amountMatcher.find()) {
