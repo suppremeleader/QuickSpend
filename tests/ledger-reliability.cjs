@@ -77,7 +77,13 @@ const {app,settle}=require('./app-inbox.cjs');
   assert.equal(routing.c.parseSms('VK-HDFCBK-S',rejected),null)
  }
  const emiDebit='INR 3,200 was deducted from HDFC Bank A/c XX0173 for your EMI on 02-DEC-26';
+ const zypeReminder="Dear customer, your Zype loan EMI of Rs.3430 will be auto-debited from your registered bank account on 02 December 2026. Maintain sufficient balance - Zype";
+ const zypeDebit="Your Zype loan EMI of Rs.3430 has been auto-debited from your registered bank account on 02 December 2026.";
  const nonPayments=[
+  zypeReminder,
+  'Your EMI of INR 3,430 is to be auto‑debited tomorrow.',
+  'Your EMI of INR 3,430 will be auto debited tomorrow.',
+  'Your EMI of INR 3,430 will be autodebited tomorrow.',
   'Your INR 1,500 transaction status is pending',
   'INR 1,500 credited to A/c XX0173. Transaction status: pending',
   'Reminder: Your loan EMI of INR 3,200 is payable on 02-DEC-26. Please maintain sufficient balance.',
@@ -90,13 +96,17 @@ const {app,settle}=require('./app-inbox.cjs');
   assert.equal(accepts(body),false,body);
   assert.equal(routing.c.parseSms('VK-HDFCBK-S',body),null,body)
  }
+ assert.equal(accepts(zypeDebit),true);
+ assert.equal(routing.c.parseSms('EX-ZYPE',zypeDebit)?.kind,'Expense');
+ assert.equal(routing.c.parseSms('EX-ZYPE',zypeDebit)?.a,3430);
  assert.equal(accepts(emiDebit),true);
  assert.equal(routing.c.parseSms('VK-HDFCBK-S',emiDebit).kind,'Expense');
  assert.equal(routing.c.parseSms('VK-HDFCBK-S',emiDebit).a,3200);
- routing.eval("pending.push({sourceKey:'old-reminder',a:1500,kind:'Income'})");
+ routing.eval("pending.push({sourceKey:'old-reminder',a:1500,kind:'Income'},{sourceKey:'old-zype',a:3430,kind:'Expense'})");
  routing.inbox.items=[
-  {...incoming('old-reminder','VK-HDFCBK-S',nonPayments[2]),amount:1500,kind:'Income'},
-  incoming('old-pending','VK-HDFCBK-S',nonPayments[1]),
+  {...incoming('old-reminder','VK-HDFCBK-S','Reminder: Your loan EMI of INR 3,200 is payable on 02-DEC-26. Please maintain sufficient balance.'),amount:1500,kind:'Income'},
+  incoming('old-pending','VK-HDFCBK-S','INR 1,500 credited to A/c XX0173. Transaction status: pending'),
+  {...incoming('old-zype','EX-ZYPE',zypeReminder),amount:3430,kind:'Expense'},
   incoming('emi-debit','VK-HDFCBK-S',emiDebit)
  ];
  const transactionCount=routing.eval('tx.length');

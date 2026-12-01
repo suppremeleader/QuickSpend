@@ -1,7 +1,7 @@
 name: QuickSpend Photo Viewer and Frog Polish
 on:
   push:
-    branches: [codex/ignore-recharge-reminders]
+    branches: [codex/ignore-upcoming-auto-debits]
   workflow_dispatch:
     inputs:
       version_code:
