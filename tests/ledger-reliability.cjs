@@ -64,10 +64,12 @@ const {app,settle}=require('./app-inbox.cjs');
  const conditional=receiverPattern('CONDITIONAL_PAYMENT',paymentStatus),expiry=receiverPattern('SERVICE_EXPIRY',paymentStatus);
  const renewal=receiverPattern('RENEWAL_PROMPT',paymentStatus),receipt=receiverPattern('COMPLETED_PAYMENT',paymentStatus);
  assert.match(receiver,/SmsPaymentStatus\.ignore\(body\)/,'Check payment status before queuing SMS alerts');
+ const loan=receiverPattern('LOAN_PAYMENT',paymentStatus),acknowledgement=receiverPattern('LENDER_ACKNOWLEDGEMENT',paymentStatus),bankMovement=receiverPattern('BANK_MOVEMENT',paymentStatus);
  const accepts=body=>{
   const text=body.replace(/\s+/g,' ');
   const reminder=(conditional.test(text)||(expiry.test(text)&&renewal.test(text)))&&!receipt.test(text);
-  return keyword.test(body)&&!blocked.test(body)&&!nonPosted.test(text)&&!reminder&&amount.test(body);
+  const lenderReceipt=loan.test(text)&&acknowledgement.test(text)&&!bankMovement.test(text);
+  return keyword.test(body)&&!blocked.test(body)&&!nonPosted.test(text)&&!reminder&&!lenderReceipt&&amount.test(body);
  };
  const deposit='Update! INR 12,345.67 deposited in HDFC Bank A/c XX0173 on 27-NOV-26 for NEFT Cr-TEST0000001-EXAMPLE COMPANY-EXAMPLE CUSTOMER-TESTREF.Avl bal INR 98,765.43. Cheque deposits in A/C are subject to clearing';
  assert.equal(accepts(deposit),true);
@@ -79,7 +81,11 @@ const {app,settle}=require('./app-inbox.cjs');
  const emiDebit='INR 3,200 was deducted from HDFC Bank A/c XX0173 for your EMI on 02-DEC-26';
  const zypeReminder="Dear customer, your Zype loan EMI of Rs.3430 will be auto-debited from your registered bank account on 02 December 2026. Maintain sufficient balance - Zype";
  const zypeDebit="Your Zype loan EMI of Rs.3430 has been auto-debited from your registered bank account on 02 December 2026.";
+ const lenderReceipt="Dear customer, we have received your EMI payment of Rs.3430. Thank you for paying your Zype loan EMI.";
  const nonPayments=[
+  lenderReceipt,
+  "Payment of INR 3,430 towards your loan EMI has been received.",
+  "Your EMI payment of Rs.3430 has been received and credited to your loan account.",
   zypeReminder,
   'Your EMI of INR 3,430 is to be auto‑debited tomorrow.',
   'Your EMI of INR 3,430 will be auto debited tomorrow.',
@@ -96,6 +102,10 @@ const {app,settle}=require('./app-inbox.cjs');
   assert.equal(accepts(body),false,body);
   assert.equal(routing.c.parseSms('VK-HDFCBK-S',body),null,body)
  }
+ for(const [body,kind] of [["INR 3,430 has been auto-debited from your bank account for the EMI. Your EMI payment has been received.",'Expense'],["You received INR 3,430 from Example Sender for your loan EMI.",'Income'],["INR 3,430 credited to your bank account. Your loan repayment payment has been received.",'Income']]){
+  assert.equal(accepts(body),true,body);
+  assert.equal(routing.c.parseSms('EX-ZYPE',body)?.kind,kind);
+ }
  assert.equal(accepts(zypeDebit),true);
  assert.equal(routing.c.parseSms('EX-ZYPE',zypeDebit)?.kind,'Expense');
  assert.equal(routing.c.parseSms('EX-ZYPE',zypeDebit)?.a,3430);
@@ -107,6 +117,8 @@ const {app,settle}=require('./app-inbox.cjs');
   {...incoming('old-reminder','VK-HDFCBK-S','Reminder: Your loan EMI of INR 3,200 is payable on 02-DEC-26. Please maintain sufficient balance.'),amount:1500,kind:'Income'},
   incoming('old-pending','VK-HDFCBK-S','INR 1,500 credited to A/c XX0173. Transaction status: pending'),
   {...incoming('old-zype','EX-ZYPE',zypeReminder),amount:3430,kind:'Expense'},
+  {...incoming('old-lender-receipt','EX-ZYPE',lenderReceipt),amount:3430,kind:'Income'},
+  incoming('zype-debit','EX-ZYPE',zypeDebit),
   incoming('emi-debit','VK-HDFCBK-S',emiDebit)
  ];
  const transactionCount=routing.eval('tx.length');
@@ -115,6 +127,8 @@ const {app,settle}=require('./app-inbox.cjs');
  assert.equal(routing.eval('tx.length'),transactionCount,'Review sync cannot post ignored alerts');
  assert.equal(routing.eval("pending.filter(p=>p.sourceKey.startsWith('old-')).length"),0);
  assert.equal(routing.inbox.items.some(p=>p.sourceKey.startsWith('old-')),false);
+ assert.equal(routing.eval("pending.filter(p=>p.a===3430&&p.kind==='Expense').length"),1);
+ assert.equal(routing.eval("pending.filter(p=>p.a===3430&&p.kind==='Income').length"),0);
  assert.equal(routing.eval("pending.filter(p=>p.sourceKey==='emi-debit'&&p.kind==='Expense').length"),1);
  routing.eval("openSheet(pending.find(p=>p.sourceKey==='emi-debit'));save()");
  await settle();

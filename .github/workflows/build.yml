@@ -1,7 +1,7 @@
 name: QuickSpend Photo Viewer and Frog Polish
 on:
   push:
-    branches: [codex/ignore-upcoming-auto-debits]
+    branches: [codex/ignore-lender-emi-receipts]
   workflow_dispatch:
     inputs:
       version_code:

@@ -2,7 +2,10 @@ package com.quickspend.app;
 
 public final class SmsPaymentStatusTest {
     public static void main(String[] args) {
-        String[] reminders = {
+        String[] notices = {
+            "Dear customer, we have received your EMI payment of Rs.3430. Thank you for paying your Zype loan EMI.",
+            "Payment of INR 3,430 towards your loan EMI has been received.",
+            "Your EMI payment of Rs.3430 has been received and credited to your loan account.",
             "Validity for your Airtel Wi-Fi ID 1234567890 will expire on 02-DEC-26. Recharge with Rs 3003 to enjoy uninterrupted services. To recharge, visit the Airtel app. Please ignore if already paid.",
             "Your broadband service expires on 02 Dec.\nPlease recharge with INR 499.",
             "Your electricity bill is Rs 850. Ignore this message if you've already paid.",
@@ -12,11 +15,16 @@ public final class SmsPaymentStatusTest {
             "Your EMI of INR 3430 will be auto debited tomorrow.",
             "Your EMI of INR 3430 will be autodebited tomorrow."
         };
-        for (String reminder : reminders) {
-            if (!SmsPaymentStatus.ignore(reminder)) throw new AssertionError("Accepted reminder: " + reminder);
+        for (String notice : notices) {
+            if (!SmsPaymentStatus.ignore(notice)) throw new AssertionError("Accepted non-transaction SMS: " + notice);
         }
 
         String[] payments = {
+            "INR 3,430 has been auto-debited from your bank account for the EMI. Your EMI payment has been received.",
+            "You received INR 3,430 from Example Sender for your loan EMI.",
+            "INR 3,430 credited to your bank account. Your loan repayment payment has been received.",
+            "INR 3,430 has been refunded to your bank account for your loan EMI payment. Your loan payment was received twice.",
+            "INR 3430 was received in your bank account for your loan EMI.",
             "Recharge successful. Your Airtel Wi-Fi plan expires on 02-DEC-26. Recharge with Rs 3003 to renew next month.",
             "INR 3003 debited from account XX1234 for Airtel recharge.",
             "Your Zype loan EMI of Rs.3430 has been auto-debited from your registered bank account on 02 December 2026.",
