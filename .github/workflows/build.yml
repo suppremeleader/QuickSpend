@@ -1,7 +1,7 @@
 name: QuickSpend Photo Viewer and Frog Polish
 on:
   push:
-    branches: [codex/ignore-lender-emi-receipts]
+    branches: [codex/ignore-lender-emi-receipts, codex/fix-emi-income-popup]
   workflow_dispatch:
     inputs:
       version_code:
@@ -668,7 +668,8 @@ jobs:
                   }
                   Matcher debit = DEBIT.matcher(text), credit = CREDIT.matcher(text);
                   int d = debit.find() ? debit.start() : -1, c = credit.find() ? credit.start() : -1;
-                  String type = d < 0 ? "Income" : c < 0 || d < c ? "Expense" : "Income";
+                  String type = SmsPaymentStatus.accountMovement(text);
+                  if (type == null) type = d < 0 ? "Income" : c < 0 || d < c ? "Expense" : "Income";
                   String merchant = "Bank payment";
                   Matcher merchantMatcher = MERCHANT.matcher(text);
                   if (merchantMatcher.find()) merchant = merchantMatcher.group(1).trim();

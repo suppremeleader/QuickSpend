@@ -3,6 +3,9 @@ package com.quickspend.app;
 public final class SmsPaymentStatusTest {
     public static void main(String[] args) {
         String[] notices = {
+            "EMI received: Rs.552.40. Thank you.",
+            "Your instalment of INR 552.40 was received and deposited in your loan account.",
+            "Payment received for your EMI: INR 552.40.",
             "Dear customer, we have received your EMI payment of Rs.3430. Thank you for paying your Zype loan EMI.",
             "Payment of INR 3,430 towards your loan EMI has been received.",
             "Your EMI payment of Rs.3430 has been received and credited to your loan account.",
@@ -32,6 +35,14 @@ public final class SmsPaymentStatusTest {
         };
         for (String payment : payments) {
             if (SmsPaymentStatus.ignore(payment)) throw new AssertionError("Discarded payment: " + payment);
+        }
+        String mixedDebit = "EMI received: INR 552.40. Your A/c XX0173 was debited.";
+        if (SmsPaymentStatus.ignore(mixedDebit) || !"Expense".equals(SmsPaymentStatus.accountMovement(mixedDebit))) {
+            throw new AssertionError("Classified a bank debit as a receipt");
+        }
+        String mixedCredit = "EMI payment received. INR 552.40 refunded to your bank account.";
+        if (SmsPaymentStatus.ignore(mixedCredit) || !"Income".equals(SmsPaymentStatus.accountMovement(mixedCredit))) {
+            throw new AssertionError("Discarded a real bank refund");
         }
         System.out.println("PASS: expiry, bill and EMI reminders ignored, completed debits and credits preserved");
     }
