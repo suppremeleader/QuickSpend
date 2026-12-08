@@ -14,6 +14,11 @@ function setup(snapshot,{storageWorks=true}={}){
  const real={sourceKey:'sms-1',from:'HDFC',body:'Rs.100 debited',ts:100};
  let h=setup({items:[real,{...real,sourceKey:'demo-1',demo:true}]});
  await h.c.pull(true);assert.equal(h.c.pending.length,1);assert.equal(h.c.pending[0].sourceKey,'sms-1');assert.equal(h.c.accts.length,1);assert.equal(h.c.pending[0].acc,'Main account');assert.equal(h.nativePending.length,2);await h.c.pull(true);assert.equal(h.c.pending.length,1);
+ const reviewItems=Array.from({length:10},(_,i)=>({...real,sourceKey:'review-'+i,reviewOnly:true}));
+ h=setup({items:[...reviewItems,{...real,sourceKey:'new-payment'}]});
+ await h.c.pull(true);
+ assert.equal(h.c.pending.length,11,'Dismissed payments remain available in Review');
+ assert.equal(h.c.tx.length,0,'Moving payments to Review does not create ledger entries');
  h=setup({entries:[{nativeKey:'saved-1',sourceKey:'saved-1',t:'Expense',a:125,c:'Food',m:'Shop',ts:100,photo:'data:image/jpeg;base64,AAAA'}]});
  await h.c.pull(true);assert.equal(h.c.tx.length,1);assert.equal(h.c.tx[0].photo,'data:image/jpeg;base64,AAAA');assert.equal(h.c.tx[0].a,125);assert.deepEqual(h.acknowledged,['saved-1']);assert.equal(h.nativeSaved.length,0);await h.c.pull(true);assert.equal(h.c.tx.length,1);
  h=setup({entries:[{nativeKey:'debt-1',t:'Lent',a:250,c:'Friend',who:'Asha',ts:100}]});

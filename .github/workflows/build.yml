@@ -1,7 +1,7 @@
 name: QuickSpend Photo Viewer and Frog Polish
 on:
   push:
-    branches: [codex/ignore-lender-emi-receipts, codex/fix-emi-income-popup]
+    branches: [codex/ignore-lender-emi-receipts, codex/fix-emi-income-popup, codex/fix-payment-capture]
   workflow_dispatch:
     inputs:
       version_code:
@@ -100,6 +100,8 @@ jobs:
           java -cp /tmp/qs-motion com.quickspend.app.UpiPaymentTest
           javac -d /tmp/qs-motion native/SmsPaymentStatus.java tests/SmsPaymentStatusTest.java
           java -cp /tmp/qs-motion com.quickspend.app.SmsPaymentStatusTest
+          javac -d /tmp/qs-motion native/IncomeAlertIdentity.java tests/IncomeAlertIdentityTest.java
+          java -cp /tmp/qs-motion com.quickspend.app.IncomeAlertIdentityTest
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -134,7 +136,7 @@ jobs:
               implementation "androidx.webkit:webkit:1.11.0"
           }
           EOF
-          cp native/SmsPaymentStatus.java "$D/"
+          cp native/SmsPaymentStatus.java native/IncomeAlertIdentity.java "$D/"
           cat > $D/SmsReceiver.java <<'EOF'
           package com.quickspend.app;
 
@@ -697,6 +699,10 @@ jobs:
               static final long DEMO_LIFETIME_MS = 120_000L;
               private static final String SAVED = "overlay_saved";
               private static final String HANDLED = "overlay_handled";
+              private static final String REVIEW_ONLY = "reviewOnly";
+              private static final String LEGACY_DISMISSAL_MIGRATED = "legacy_dismissal_migrated";
+              private static final String RECENT_INCOME_ALERTS = "recent_income_alerts";
+              private static final String INCOME_INBOX_MIGRATED = "income_inbox_migrated";
               private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("qs_sms", Context.MODE_PRIVATE); }
               private static JSONArray array(SharedPreferences p, String key) {
                   try { return new JSONArray(p.getString(key, "[]")); } catch (JSONException e) { throw new IllegalStateException("QuickSpend native inbox could not be read", e); }
@@ -707,6 +713,10 @@ jobs:
                   return item.optLong("ts") + ":" + Integer.toHexString((item.optString("from") + "|" + item.optString("body")).hashCode());
               }
               private static JSONArray inbox(SharedPreferences p) {
+                  if (!p.getBoolean(INCOME_INBOX_MIGRATED, false)) migrateIncomeInbox(p);
+                  return readInbox(p);
+              }
+              private static JSONArray readInbox(SharedPreferences p) {
                   JSONArray source = array(p, "queue"), result = new JSONArray();
                   long now = System.currentTimeMillis();
                   for (int i = 0; i < source.length(); i++) {
@@ -720,6 +730,79 @@ jobs:
               private static void persist(SharedPreferences.Editor editor) {
                   if (!editor.commit()) throw new IllegalStateException("QuickSpend could not save to this phone. Check free storage.");
               }
+              private static JSONObject incomeIdentity(JSONObject item, PaymentParser payment) throws JSONException {
+                  String from = item.optString("from"), body = item.optString("body");
+                  if (item.optBoolean("demo") || !"Income".equals(payment.type) || !(payment.amount > 0)
+                          || "share".equals(from) || SmsPaymentStatus.ignore(body)) return null;
+                  boolean app = UpiPayment.isAppAlert(key(item));
+                  if (!app && !IncomeAlertIdentity.isUpiCredit(body)) return null;
+                  return new JSONObject().put("ts", item.optLong("ts"))
+                          .put("amount", payment.amount).put("app", app)
+                          .put("account", app ? IncomeAlertIdentity.appAccount(item.optString("account")) : IncomeAlertIdentity.bankAccount(body))
+                          .put("payer", app ? IncomeAlertIdentity.payer(payment.merchant) : IncomeAlertIdentity.bankPayer(body, payment.merchant))
+                          .put("reference", app ? "" : IncomeAlertIdentity.reference(body)).put("bank", app ? "" : from);
+              }
+              private static boolean addIncomeIdentity(JSONArray recent, JSONObject identity) throws JSONException {
+                  if (identity == null) return false;
+                  JSONObject match = null;
+                  boolean ambiguous = false;
+                  for (int i = 0; i < recent.length(); i++) {
+                      JSONObject prior = recent.getJSONObject(i);
+                      if (!UpiPayment.nearby(identity.getDouble("amount"), identity.getLong("ts"),
+                              prior.getDouble("amount"), prior.getLong("ts"))) continue;
+                      if (IncomeAlertIdentity.sameReference(identity.optString("reference"), identity.optString("bank"), identity.optString("account"),
+                              prior.optString("reference"), prior.optString("bank"), prior.optString("account"))) return true;
+                      if (prior.optBoolean("paired") || identity.getBoolean("app") == prior.getBoolean("app")) continue;
+                      JSONObject app = identity.getBoolean("app") ? identity : prior;
+                      JSONObject bank = identity.getBoolean("app") ? prior : identity;
+                      if (IncomeAlertIdentity.sameBankAndAppCredit(true, bank.optString("account"), bank.optString("payer"),
+                              app.optString("account"), app.optString("payer"), Math.abs(bank.getLong("ts") - app.getLong("ts")))) {
+                          if (match != null) ambiguous = true;
+                          match = prior;
+                      }
+                  }
+                  boolean duplicate = match != null && !ambiguous;
+                  if (duplicate) {
+                      match.put("paired", true);
+                      identity.put("paired", true);
+                  }
+                  recent.put(identity);
+                  return duplicate;
+              }
+              private static JSONArray recentIncomeAlerts(SharedPreferences p, long now) throws JSONException {
+                  return trimIncomeAlerts(array(p, RECENT_INCOME_ALERTS), now);
+              }
+              private static JSONArray trimIncomeAlerts(JSONArray source, long now) throws JSONException {
+                  JSONArray retained = new JSONArray();
+                  for (int i = Math.max(0, source.length() - 100); i < source.length(); i++) {
+                      JSONObject prior = source.getJSONObject(i);
+                      if (Math.abs(now - prior.getLong("ts")) <= UpiPayment.DUPLICATE_WINDOW_MS) retained.put(prior);
+                  }
+                  return retained;
+              }
+              private static JSONArray handledTail(JSONArray handled) throws JSONException {
+                  JSONArray result = new JSONArray();
+                  for (int i = Math.max(0, handled.length() - 2000); i < handled.length(); i++) result.put(handled.get(i));
+                  return result;
+              }
+              private static void migrateIncomeInbox(SharedPreferences p) {
+                  JSONArray queued = readInbox(p), keep = new JSONArray(), identities = new JSONArray();
+                  JSONArray handled = array(p, HANDLED);
+                  try {
+                      for (int i = 0; i < queued.length(); i++) {
+                          JSONObject item = queued.getJSONObject(i);
+                          if (addIncomeIdentity(identities, incomeIdentity(item, PaymentParser.parse(item)))) handled.put(key(item));
+                          else keep.put(item);
+                      }
+                      SharedPreferences.Editor edit = p.edit().putBoolean(INCOME_INBOX_MIGRATED, true)
+                              .putString(RECENT_INCOME_ALERTS, trimIncomeAlerts(identities, System.currentTimeMillis()).toString());
+                      if (keep.length() != queued.length()) {
+                          edit.putString("queue", keep.toString()).putString(HANDLED, handledTail(handled).toString());
+                      }
+                      persist(edit);
+                  } catch (JSONException e) { throw new IllegalStateException("Could not reconcile payment inbox", e); }
+              }
+
               public static boolean enqueue(Context c, String from, String body, long ts, boolean demo) {
                   try {
                       return enqueue(c, new JSONObject().put("from", from).put("body", body).put("ts", ts).put("demo", demo));
@@ -748,15 +831,34 @@ jobs:
                               if (key.equals(key(prior))) return false;
                               if (upi == UpiPayment.isAppAlert(key(prior)) || prior.optBoolean("demo") || item.optBoolean("demo")) continue;
                               PaymentParser existing = PaymentParser.parse(prior);
-                              if (incoming.type.equals(existing.type) && UpiPayment.nearby(
+                              if ("Expense".equals(incoming.type) && incoming.type.equals(existing.type) && UpiPayment.nearby(
                                       incoming.amount, item.optLong("ts"), existing.amount, prior.optLong("ts"))) {
                                   shouldAlert = false;
                               }
                           }
+                          JSONObject identity = incomeIdentity(item, incoming);
+                          SharedPreferences.Editor edit = p.edit();
+                          if (identity != null) {
+                              JSONArray recentIncome = recentIncomeAlerts(p, item.optLong("ts"));
+                              boolean duplicate = addIncomeIdentity(recentIncome, identity);
+                              edit.putString(RECENT_INCOME_ALERTS, recentIncome.toString());
+                              if (duplicate) {
+                                  handled.put(key);
+                                  persist(edit.putString(HANDLED, handledTail(handled).toString()));
+                                  return false;
+                              }
+                          }
                           JSONArray clean = new JSONArray();
-                          for (int i = 0; i < q.length(); i++) if (!item.optBoolean("demo") || !q.getJSONObject(i).optBoolean("demo")) clean.put(q.get(i));
+                          boolean legacyDismissal = !p.getBoolean(LEGACY_DISMISSAL_MIGRATED, false) && CaptureRecovery.hidden(c);
+                          for (int i = 0; i < q.length(); i++) {
+                              JSONObject prior = q.getJSONObject(i);
+                              if (item.optBoolean("demo") && prior.optBoolean("demo")) continue;
+                              if (legacyDismissal) prior.put(REVIEW_ONLY, true);
+                              clean.put(prior);
+                          }
                           clean.put(item);
-                          SharedPreferences.Editor edit = p.edit().putString("queue", clean.toString());
+                          edit.putString("queue", clean.toString());
+                          if (legacyDismissal) edit.putBoolean(LEGACY_DISMISSAL_MIGRATED, true);
                           if (UpiPayment.isAppAlert(key)) {
                               JSONArray prior = array(p, "recent_upi"), recent = new JSONArray();
                               long now = item.optLong("ts");
@@ -797,12 +899,29 @@ jobs:
                       catch (JSONException e) { throw new IllegalStateException(e); }
                   }
               }
+              static void moveToReview(Context c, Set<String> displayedKeys) {
+                  synchronized (LOCK) {
+                      SharedPreferences p = prefs(c);
+                      JSONArray queued = inbox(p);
+                      boolean changed = false;
+                      try {
+                          for (int i = 0; i < queued.length(); i++) {
+                              JSONObject item = queued.getJSONObject(i);
+                              if (displayedKeys.contains(key(item)) && !item.optBoolean(REVIEW_ONLY)) {
+                                  item.put(REVIEW_ONLY, true);
+                                  changed = true;
+                              }
+                          }
+                      } catch (JSONException e) { throw new IllegalStateException(e); }
+                      if (changed) persist(p.edit().putString("queue", queued.toString()));
+                  }
+              }
               public static JSONArray pending(Context c) {
                   synchronized (LOCK) {
                       JSONArray queued = inbox(prefs(c)), visible = new JSONArray();
                       for (int i = 0; i < queued.length(); i++) {
                           JSONObject item = queued.optJSONObject(i);
-                          if (!SmsPaymentStatus.ignore(item.optString("body"))) visible.put(item);
+                          if (!item.optBoolean(REVIEW_ONLY) && !SmsPaymentStatus.ignore(item.optString("body"))) visible.put(item);
                       }
                       return visible;
                   }
@@ -855,9 +974,8 @@ jobs:
                               }
                           }
                           handled.put(sourceKey);
-                          JSONArray recent = new JSONArray();
-                          for (int i = Math.max(0, handled.length() - 2000); i < handled.length(); i++) recent.put(handled.get(i));
-                          persist(edit.putString("queue", keep.toString()).putString(SAVED, saved.toString()).putString(HANDLED, recent.toString()));
+                          persist(edit.putString("queue", keep.toString()).putString(SAVED, saved.toString())
+                                  .putString(HANDLED, handledTail(handled).toString()));
                       } catch (JSONException e) { throw new IllegalStateException("Could not save payment", e); }
                   }
                   if(entry!=null) CaptureCatalog.record(c,entry);
@@ -867,7 +985,7 @@ jobs:
               }
               public static void clear(Context c) {
                   synchronized (LOCK) {
-                      persist(prefs(c).edit().remove("queue").remove(SAVED).remove(HANDLED).remove("recent_phonepe").remove("recent_upi").remove(BANK_ACCOUNTS));
+                      persist(prefs(c).edit().remove("queue").remove(SAVED).remove(HANDLED).remove("recent_phonepe").remove("recent_upi").remove(RECENT_INCOME_ALERTS).remove(BANK_ACCOUNTS));
                       CaptureCatalog.clear(c);
                   }
                   QsWidgets.updateAll(c);
@@ -986,7 +1104,7 @@ jobs:
               private ValueAnimator bubbleMotion;
               private boolean dismissingBubble;
               private WindowManager.LayoutParams bubbleParams;
-              private boolean hiddenUntilNextPayment;
+              private final Set<String> bubblePaymentKeys = new HashSet<>();
               private boolean foregroundStarted;
               private String foregroundLanguage="";
               private String panelKey;
@@ -1010,7 +1128,16 @@ jobs:
               public static boolean enabled(Context c) { return c.getSharedPreferences(PREFS, 0).getBoolean("enabled", true); }
               public static boolean running() { return instance != null; }
               public static boolean appIsVisible() { return appVisible; }
-              private void hideUntilNextPayment() { hiddenUntilNextPayment=true; CaptureRecovery.hide(this); }
+              private boolean moveBubblePaymentsToReview() {
+                  try {
+                      SmsStore.moveToReview(this, bubblePaymentKeys);
+                      CaptureRecovery.changed(this);
+                      return true;
+                  } catch (IllegalStateException e) {
+                      Toast.makeText(this, tr("Could not save. Check free storage and try again."), Toast.LENGTH_LONG).show();
+                      return false;
+                  }
+              }
               public static void setEnabled(Context c, boolean enabled) {
                   if (!c.getSharedPreferences(PREFS, 0).edit().putBoolean("enabled", enabled).commit()) throw new IllegalStateException("Could not save floating capture preference");
                   if (!enabled) { CaptureRecovery.cancel(c); c.stopService(new Intent(c, FloatingCaptureService.class)); }
@@ -1030,10 +1157,7 @@ jobs:
               public static void refresh(Context c, boolean newPayment) {
                   if(newPayment) CaptureRecovery.payment(c); else CaptureRecovery.changed(c);
                   FloatingCaptureService service = instance;
-                  if (service != null) service.main.post(() -> {
-                      if (newPayment) service.hiddenUntilNextPayment = false;
-                      service.updateOverlay();
-                  });
+                  if (service != null) service.main.post(service::updateOverlay);
                   
               }
               public static void recoverPending(Context c) {
@@ -1084,7 +1208,6 @@ jobs:
               @Override public void onCreate() {
                   super.onCreate();
                   instance = this;
-                  hiddenUntilNextPayment=CaptureRecovery.hidden(this);
                   CaptureRecovery.changed(this);
                   windows = (WindowManager) getSystemService(WINDOW_SERVICE);
                   applyPalette();
@@ -1108,7 +1231,6 @@ jobs:
                       stopSelf();
                       return START_NOT_STICKY;
                   }
-                  if (intent != null && intent.getBooleanExtra("newPayment", false)) hiddenUntilNextPayment=false;
                   if (foregroundStarted && QsLanguage.get(this).equals(foregroundLanguage)) { updateOverlay(); return START_STICKY; }
                   try {
                       NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -1166,7 +1288,7 @@ jobs:
                       if (!enabled(this) || !Settings.canDrawOverlays(this)) { hideAll(); stopSelf(); return; }
                       if (appVisible || screenLocked()) { hideAll(); return; }
                       if (dismissingBubble||capturePhotoOpen) return;
-                      if (hiddenUntilNextPayment) { hideAll(); return; }
+                      if (CaptureRecovery.hidden(this)) { hideAll(); return; }
                       List<JSONObject> q = payments();
                       if (q.isEmpty()) { hideAll(); return; }
                       if (panel != null) {
@@ -1175,7 +1297,7 @@ jobs:
                           if (stillPending) return;
                           hidePanel();
                       }
-                      showBubble(q.size());
+                      showBubble(q);
                       CaptureRecovery.visible(this);
                       android.util.Log.i("QuickSpend", "Capture bubble visible; pending=" + q.size());
                   } catch (RuntimeException e) {
@@ -1194,7 +1316,10 @@ jobs:
               private int windowType() { return Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE; }
               private DisplayMetrics display() { DisplayMetrics metrics = new DisplayMetrics(); windows.getDefaultDisplay().getMetrics(metrics); return metrics; }
               private String bubbleDescription(int count){return QuickAccessConfig.enabled(this)?"QuickSpend · "+count+" · "+tr("Hold for Quick Access"):tr("QuickSpend: " + count + " payments to categorise. Tap to open. Drag to the bottom close target to keep in Review.");}
-              private void showBubble(int count) {
+              private void showBubble(List<JSONObject> payments) {
+                  int count = payments.size();
+                  bubblePaymentKeys.clear();
+                  for (JSONObject item : payments) bubblePaymentKeys.add(SmsStore.key(item));
                   if (bubble != null) {
                       ((TextView) bubble.findViewWithTag("count")).setText(count > 99 ? "99+" : String.valueOf(count));
                       bubble.setContentDescription(bubbleDescription(count));
@@ -1246,7 +1371,11 @@ jobs:
                               if(quickGesture){finishQuickAccess(event.getRawX()-downX,event.getRawY()-downY,event.getRawX(),event.getRawY(),event.getEventTime()-downTime,oldX,oldY);return true;}
                               hideTether(); view.setScaleX(1); view.setScaleY(1);
                               boolean dismiss=moved&&updateDismissTarget();hideDismissTarget();
-                              if(dismiss){hideUntilNextPayment();hideAll();Toast.makeText(FloatingCaptureService.this,tr("Shortcut hidden. Payments stay in Review."),Toast.LENGTH_SHORT).show();}
+                              if (dismiss && moveBubblePaymentsToReview()) {
+                                  hideAll();
+                                  updateOverlay();
+                                  Toast.makeText(FloatingCaptureService.this,tr("Shortcut hidden. Payments stay in Review."),Toast.LENGTH_SHORT).show();
+                              }
                               else if(moved){DisplayMetrics screen=display();animateBubble(bubbleParams.x+dp(30)<screen.widthPixels/2?dp(6):screen.widthPixels-dp(66),bubbleParams.y,false);}
                               else if(!experimental || event.getEventTime()-downTime<QuickAccessPolicy.HOLD_MS || UpdatePush.required(FloatingCaptureService.this)>0)view.performClick();
                               return true;
@@ -1354,8 +1483,9 @@ jobs:
                   if (bubble == null) return;
                   if (bubbleMotion != null) { bubbleMotion.cancel(); bubbleMotion=null; }
                   final View target=bubble; final int fromX=bubbleParams.x, fromY=bubbleParams.y;
+                  if (dismiss && !moveBubblePaymentsToReview()) return;
                   dismissingBubble=dismiss;
-                  if (dismiss) { hideUntilNextPayment(); hideTether(); }
+                  if (dismiss) hideTether();
                   bubbleMotion=ValueAnimator.ofFloat(0, 1);
                   bubbleMotion.setDuration(motionEnabled() ? (dismiss ? 320 : 280) : 0);
                   bubbleMotion.setInterpolator(dismiss ? new AccelerateInterpolator(1.4f) : new OvershootInterpolator(0.8f));
