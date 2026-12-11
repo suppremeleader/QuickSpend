@@ -19,6 +19,12 @@ function setup(snapshot,{storageWorks=true}={}){
  await h.c.pull(true);
  assert.equal(h.c.pending.length,11,'Dismissed payments remain available in Review');
  assert.equal(h.c.tx.length,0,'Moving payments to Review does not create ledger entries');
+ h=setup({items:[{...real,sourceKey:'review-only',reviewOnly:true}]});
+ let reviewPopups=0;
+ h.c.showPaymentBubble=()=>{reviewPopups++};
+ await h.c.pull(true);
+ assert.equal(h.c.pending.length,1,'An uncertain payment remains visible in Review');
+ assert.equal(reviewPopups,0,'A Review-only payment never opens the web floater');
  h=setup({entries:[{nativeKey:'saved-1',sourceKey:'saved-1',t:'Expense',a:125,c:'Food',m:'Shop',ts:100,photo:'data:image/jpeg;base64,AAAA'}]});
  await h.c.pull(true);assert.equal(h.c.tx.length,1);assert.equal(h.c.tx[0].photo,'data:image/jpeg;base64,AAAA');assert.equal(h.c.tx[0].a,125);assert.deepEqual(h.acknowledged,['saved-1']);assert.equal(h.nativeSaved.length,0);await h.c.pull(true);assert.equal(h.c.tx.length,1);
  h=setup({entries:[{nativeKey:'debt-1',t:'Lent',a:250,c:'Friend',who:'Asha',ts:100}]});

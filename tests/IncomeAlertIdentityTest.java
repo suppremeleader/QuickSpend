@@ -32,6 +32,24 @@ public final class IncomeAlertIdentityTest {
                 "000000000000", "samplebank", account) && !IncomeAlertIdentity.sameReference(
                 "000000000000", "samplebank", account, "000000000001", "samplebank", account),
                 "distinct bank transaction references survive");
+        String hdfcFormat = "Credit Alert! Rs.970.00 credited to Example Bank A/c XX0000 on 01-01-26 "
+                + "from VPA *00-0@example (UPI Ref No 000000000000)";
+        String maskedPayer = IncomeAlertIdentity.bankPayer(hdfcFormat, "Bank payment");
+        check(IncomeAlertIdentity.isBankCredit(hdfcFormat) && IncomeAlertIdentity.isUpiCredit(hdfcFormat)
+                && IncomeAlertIdentity.bankAccount(hdfcFormat).equals("0000")
+                && maskedPayer.isEmpty(), "masked VPA bank alert provides no payer name");
+        check(IncomeAlertIdentity.shouldReviewCompanion(true, "0000", maskedPayer, "", "example payer", 5_000),
+                "send a possible second ₹970 alert with missing identity to Review without another popup");
+        check(!IncomeAlertIdentity.shouldReviewCompanion(true, "0000", maskedPayer, "0001", "example payer", 5_000),
+                "a different destination still gets its own alert");
+        check(!IncomeAlertIdentity.shouldReviewCompanion(false, "0000", maskedPayer, "", "example payer", 5_000),
+                "a non-UPI SMS cannot suppress a separate UPI alert");
+        String withReference = "Example Payer paid you ₹970 (UPI Ref No 000000000000)";
+        check(IncomeAlertIdentity.reference(withReference).equals(IncomeAlertIdentity.reference(hdfcFormat))
+                && IncomeAlertIdentity.withoutTrailingReference(withReference).equals("Example Payer paid you ₹970"),
+                "extract the shared reference while preserving the payment text");
+        check(IncomeAlertIdentity.bankSender("VM-EXAMPLEB-S").equals(IncomeAlertIdentity.bankSender("AD-EXAMPLEB-T")),
+                "equivalent SMS gateway headers retain the same bank identity");
         System.out.println("PASS: bank SMS and UPI credit identity");
     }
 }

@@ -1777,7 +1777,7 @@ async function pull(fg){const P=SB();if(!P||pullingNative)return;pullingNative=t
   smsSeen.push(key);
   const bankKey=payment.bankKey||(appAlert?bankIdentity(payment.acc):'');
   payment.acc=bankAccountFor(bankKey,payment.acc);
-  const it={id:++sid,m:payment.m,a:payment.a,d:fd(o.ts),ts:o.ts,kind:payment.kind,acc:payment.acc,bankKey,sourceKey:key,...(appAlert?{sourceApp:cleanNativeText(o.from)||'UPI'}:{})};pending.push(it);last=it;n++;changed=true;
+  const it={id:++sid,m:payment.m,a:payment.a,d:fd(o.ts),ts:o.ts,kind:payment.kind,acc:payment.acc,bankKey,sourceKey:key,...(appAlert?{sourceApp:cleanNativeText(o.from)||'UPI'}:{})};pending.push(it);if(!o.reviewOnly){last=it;n++;}changed=true;
  }
  smsSeen=smsSeen.slice(-1000);
  if(changed||ack.length)render();

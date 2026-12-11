@@ -702,6 +702,7 @@ jobs:
               private static final String REVIEW_ONLY = "reviewOnly";
               private static final String LEGACY_DISMISSAL_MIGRATED = "legacy_dismissal_migrated";
               private static final String RECENT_INCOME_ALERTS = "recent_income_alerts";
+              private enum IncomeCapture { SEPARATE, REVIEW, DUPLICATE }
               private static final String INCOME_INBOX_MIGRATED = "income_inbox_migrated";
               private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("qs_sms", Context.MODE_PRIVATE); }
               private static JSONArray array(SharedPreferences p, String key) {
@@ -735,39 +736,66 @@ jobs:
                   if (item.optBoolean("demo") || !"Income".equals(payment.type) || !(payment.amount > 0)
                           || "share".equals(from) || SmsPaymentStatus.ignore(body)) return null;
                   boolean app = UpiPayment.isAppAlert(key(item));
-                  if (!app && !IncomeAlertIdentity.isUpiCredit(body)) return null;
+                  if (!app && !IncomeAlertIdentity.isBankCredit(body)) return null;
                   return new JSONObject().put("ts", item.optLong("ts"))
-                          .put("amount", payment.amount).put("app", app)
+                          .put("amount", payment.amount).put("app", app).put("upi", !app && IncomeAlertIdentity.isUpiCredit(body))
                           .put("account", app ? IncomeAlertIdentity.appAccount(item.optString("account")) : IncomeAlertIdentity.bankAccount(body))
                           .put("payer", app ? IncomeAlertIdentity.payer(payment.merchant) : IncomeAlertIdentity.bankPayer(body, payment.merchant))
-                          .put("reference", app ? "" : IncomeAlertIdentity.reference(body)).put("bank", app ? "" : from);
+                          .put("reference", app ? item.optString("reference") : IncomeAlertIdentity.reference(body))
+                          .put("bank", app ? "" : IncomeAlertIdentity.bankSender(from));
               }
-              private static boolean addIncomeIdentity(JSONArray recent, JSONObject identity) throws JSONException {
-                  if (identity == null) return false;
+              private static IncomeCapture addIncomeIdentity(JSONArray recent, JSONObject identity) throws JSONException {
+                  if (identity == null) return IncomeCapture.SEPARATE;
                   JSONObject match = null;
                   boolean ambiguous = false;
+                  IncomeCapture decision = IncomeCapture.SEPARATE;
                   for (int i = 0; i < recent.length(); i++) {
                       JSONObject prior = recent.getJSONObject(i);
                       if (!UpiPayment.nearby(identity.getDouble("amount"), identity.getLong("ts"),
                               prior.getDouble("amount"), prior.getLong("ts"))) continue;
-                      if (IncomeAlertIdentity.sameReference(identity.optString("reference"), identity.optString("bank"), identity.optString("account"),
-                              prior.optString("reference"), prior.optString("bank"), prior.optString("account"))) return true;
-                      if (prior.optBoolean("paired") || identity.getBoolean("app") == prior.getBoolean("app")) continue;
+                      String reference = identity.optString("reference"), previous = prior.optString("reference");
+                      String account = identity.optString("account"), previousAccount = prior.optString("account");
+                      boolean sameSource = identity.getBoolean("app") == prior.getBoolean("app");
+                      if (!reference.isEmpty() && !previous.isEmpty()) {
+                          if (!reference.equals(previous)) continue;
+                          String bank = identity.optString("bank"), previousBank = prior.optString("bank");
+                          boolean referenceMatch = IncomeAlertIdentity.sameAccountOrUnknown(account, previousAccount)
+                                  && (!sameSource || IncomeAlertIdentity.sameReference(reference, bank, account, previous, previousBank, previousAccount));
+                          if (referenceMatch) {
+                              if (!sameSource) {
+                                  identity.put("paired", true);
+                                  prior.put("paired", true);
+                                  recent.put(identity);
+                              }
+                              return IncomeCapture.DUPLICATE;
+                          }
+                          continue;
+                      }
+                      if (sameSource || prior.optBoolean("paired")) continue;
                       JSONObject app = identity.getBoolean("app") ? identity : prior;
                       JSONObject bank = identity.getBoolean("app") ? prior : identity;
-                      if (IncomeAlertIdentity.sameBankAndAppCredit(true, bank.optString("account"), bank.optString("payer"),
-                              app.optString("account"), app.optString("payer"), Math.abs(bank.getLong("ts") - app.getLong("ts")))) {
-                          if (match != null) ambiguous = true;
-                          match = prior;
+                      boolean bankUpi = bank.optBoolean("upi", true);
+                      String bankAccount = bank.optString("account"), bankPayer = bank.optString("payer");
+                      String appAccount = app.optString("account"), appPayer = app.optString("payer");
+                      long timeGap = Math.abs(bank.getLong("ts") - app.getLong("ts"));
+                      IncomeCapture candidate = IncomeCapture.SEPARATE;
+                      if (IncomeAlertIdentity.sameBankAndAppCredit(bankUpi, bankAccount, bankPayer, appAccount, appPayer, timeGap)) {
+                          candidate = IncomeCapture.DUPLICATE;
+                      } else if (IncomeAlertIdentity.shouldReviewCompanion(bankUpi, bankAccount, bankPayer, appAccount, appPayer, timeGap)) {
+                          candidate = IncomeCapture.REVIEW;
                       }
+                      if (candidate == IncomeCapture.SEPARATE) continue;
+                      if (match != null) ambiguous = true;
+                      match = prior;
+                      decision = candidate;
                   }
-                  boolean duplicate = match != null && !ambiguous;
-                  if (duplicate) {
+                  if (ambiguous || match == null) decision = IncomeCapture.SEPARATE;
+                  if (decision != IncomeCapture.SEPARATE) {
                       match.put("paired", true);
                       identity.put("paired", true);
                   }
                   recent.put(identity);
-                  return duplicate;
+                  return decision;
               }
               private static JSONArray recentIncomeAlerts(SharedPreferences p, long now) throws JSONException {
                   return trimIncomeAlerts(array(p, RECENT_INCOME_ALERTS), now);
@@ -791,12 +819,16 @@ jobs:
                   try {
                       for (int i = 0; i < queued.length(); i++) {
                           JSONObject item = queued.getJSONObject(i);
-                          if (addIncomeIdentity(identities, incomeIdentity(item, PaymentParser.parse(item)))) handled.put(key(item));
-                          else keep.put(item);
+                          IncomeCapture result = addIncomeIdentity(identities, incomeIdentity(item, PaymentParser.parse(item)));
+                          if (result == IncomeCapture.DUPLICATE) handled.put(key(item));
+                          else {
+                              if (result == IncomeCapture.REVIEW) item.put(REVIEW_ONLY, true);
+                              keep.put(item);
+                          }
                       }
                       SharedPreferences.Editor edit = p.edit().putBoolean(INCOME_INBOX_MIGRATED, true)
                               .putString(RECENT_INCOME_ALERTS, trimIncomeAlerts(identities, System.currentTimeMillis()).toString());
-                      if (keep.length() != queued.length()) {
+                      if (queued.length() > 0) {
                           edit.putString("queue", keep.toString()).putString(HANDLED, handledTail(handled).toString());
                       }
                       persist(edit);
@@ -808,10 +840,10 @@ jobs:
                       return enqueue(c, new JSONObject().put("from", from).put("body", body).put("ts", ts).put("demo", demo));
                   } catch (JSONException e) { throw new IllegalStateException("Could not queue payment", e); }
               }
-              static void enqueueUpi(Context c, UpiPayment payment, String sourceKey, long ts) throws JSONException {
+              static void enqueueUpi(Context c, UpiPayment payment, String sourceKey, long ts, String reference) throws JSONException {
                   JSONObject item = new JSONObject().put("from", payment.app).put("ts", ts).put("sourceKey", sourceKey)
                           .put("amount", payment.amount).put("kind", payment.kind).put("merchant", payment.counterparty)
-                          .put("account", payment.account);
+                          .put("account", payment.account).put("reference", reference);
                   if (enqueue(c, item)) SmsReceiver.alertAmount(c,
                           String.format(java.util.Locale.US, "\u20b9%,.2f", payment.amount));
               }
@@ -840,12 +872,16 @@ jobs:
                           SharedPreferences.Editor edit = p.edit();
                           if (identity != null) {
                               JSONArray recentIncome = recentIncomeAlerts(p, item.optLong("ts"));
-                              boolean duplicate = addIncomeIdentity(recentIncome, identity);
+                              IncomeCapture decision = addIncomeIdentity(recentIncome, identity);
                               edit.putString(RECENT_INCOME_ALERTS, recentIncome.toString());
-                              if (duplicate) {
+                              if (decision == IncomeCapture.DUPLICATE) {
                                   handled.put(key);
                                   persist(edit.putString(HANDLED, handledTail(handled).toString()));
                                   return false;
+                              }
+                              if (decision == IncomeCapture.REVIEW) {
+                                  item.put(REVIEW_ONLY, true);
+                                  shouldAlert = false;
                               }
                           }
                           JSONArray clean = new JSONArray();
@@ -874,7 +910,7 @@ jobs:
                           persist(edit);
                       } catch (JSONException e) { throw new IllegalStateException("Could not queue payment", e); }
                   }
-                  FloatingCaptureService.refresh(c, true);
+                  FloatingCaptureService.refresh(c, !item.optBoolean(REVIEW_ONLY));
                   QsWidgets.updateAll(c);
                   return shouldAlert;
               }
